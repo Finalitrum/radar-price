@@ -1,0 +1,16 @@
+{
+  "name": "標錯價雷達",
+  "short_name": "標錯價雷達",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#fff6dc",
+  "theme_color": "#fff6dc",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
