@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>標錯價雷達</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📡</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1 class="sticker">標錯價雷達</h1>
+      <div class="meta">
+        <span>上次更新 <b id="updated">—</b></span>
+        <span>下次掃描 <b id="countdown">—</b></span>
+      </div>
+    </div>
+    <button id="menuBtn" class="menu-btn sticker" aria-expanded="false" aria-controls="panel">
+      篩選<span id="activeCount" class="badge" hidden></span>
+    </button>
+  </header>
+
+  <nav class="views">
+    <button data-view="all" class="chip on">全部</button>
+    <button data-view="fav" class="chip">收藏 <span id="favCount">0</span></button>
+    <button data-view="hidden" class="chip">已隱藏 <span id="hiddenCount">0</span></button>
+  </nav>
+
+  <aside id="panel" class="panel sticker" hidden>
+    <input id="q" type="search" placeholder="搜尋商品" autocomplete="off">
+    <div class="group"><h3>平台</h3><div id="fPlatform" class="chips"></div></div>
+    <div class="group"><h3>分類</h3><div id="fCategory" class="chips"></div></div>
+    <div class="group"><h3>標籤</h3><div id="fLabel" class="chips"></div></div>
+    <div class="group">
+      <h3>排序</h3>
+      <select id="sort">
+        <option value="drop">降幅大到小</option>
+        <option value="priceAsc">價格低到高</option>
+        <option value="priceDesc">價格高到低</option>
+        <option value="recent">最近變價</option>
+      </select>
+    </div>
+    <button id="clear" class="clear">清除篩選</button>
+  </aside>
+
+  <main id="grid" class="grid"></main>
+  <p id="empty" class="empty" hidden>暫無資料</p>
+
+  <footer id="foot" class="foot"></footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+{
+  "categories": {
+    "耳機音響": [
+      "藍牙耳機",
+      "藍牙喇叭"
+    ],
+    "手機周邊": [
+      "行動電源",
+      "充電器"
+    ],
+    "電腦周邊": [
+      "滑鼠",
+      "鍵盤",
+      "螢幕",
+      "SSD"
+    ],
+    "家電": [
+      "吸塵器",
+      "氣炸鍋",
+      "除濕機",
+      "空氣清淨機",
+      "電風扇"
+    ],
+    "遊戲": [
+      "Switch",
+      "PS5"
+    ],
+    "日用品": [
+      "衛生紙",
+      "洗衣精",
+      "洗碗精",
+      "牙膏",
+      "洗髮精",
+      "沐浴乳",
+      "濕紙巾",
+      "垃圾袋"
+    ]
+  },
+  "max_items_per_platform": 300,
+  "per_keyword": {
+    "pchome": 13,
+    "momo": 13,
+    "coupang": 13
+  },
+  "delay_seconds": [
+    2.5,
+    5.0
+  ],
+  "exclude_title_patterns": [
+    "會員價",
+    "領券價",
+    "券後價",
+    "WOW",
+    "折價券價"
+  ],
+  "rules": {
+    "glitch_ratio": 0.5,
+    "glitch_window_minutes": 90,
+    "glitch_label_hours": 6,
+    "low_window_days": 30,
+    "low_min_history_hours": 72,
+    "drop_window_days": 7,
+    "drop_ratio": 0.6,
+    "drop_min_history_hours": 24
+  },
+  "span_gap_minutes": 180,
+  "keep_unseen_days": 14,
+  "show_unseen_hours": 3,
+  "cron_minute": 7
+}
