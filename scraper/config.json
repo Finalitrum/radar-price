@@ -66,5 +66,5 @@
   "span_gap_minutes": 180,
   "keep_unseen_days": 14,
   "show_unseen_hours": 3,
-  "cron_minute": 7
+  "cron_minute": 0
 }
