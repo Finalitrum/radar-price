@@ -1,4 +1,4 @@
-"""每小時執行一次：抓 PChome、momo、酷澎(經 FindPrice)價格，更新歷史，輸出網頁用的 latest.json。
+"""每小時執行一次：抓 PChome、momo、酷澎(經飛比)價格，更新歷史，輸出網頁用的 latest.json。
 
 抓不到的平台不會補假資料，網頁上會顯示暫無資料。
 """
@@ -90,173 +90,65 @@ def fetch_pchome():
     return out
 
 
-# ---------- momo、FindPrice：用無頭瀏覽器讀搜尋頁 ----------
+# ---------- momo、酷澎：經飛比價格公開搜尋頁 ----------
+# momo 與酷澎本站都擋爬蟲(403)，改讀飛比的搜尋結果，
+# 商品列上帶有 data-id="平台:商品編號"、data-title、data-price。
 
-MOMO_JS = r"""
-(limit) => {
-  const out = [], seen = new Set();
-  const codeOf = h => (h.match(/i_code=(\d+)/) || [])[1];
-  for (const a of document.querySelectorAll('a[href*="i_code="]')) {
-    const code = codeOf(a.href);
-    if (!code || seen.has(code)) continue;
-    let el = a, card = null;
-    for (let i = 0; i < 8 && el; i++) {
-      if (/\$\s*[\d,]+/.test(el.innerText || '') && el.querySelector('img')) { card = el; break; }
-      el = el.parentElement;
-    }
-    if (!card) continue;
-    const codes = new Set([...card.querySelectorAll('a[href*="i_code="]')].map(x => codeOf(x.href)));
-    if (codes.size > 1) continue;
-    const text = card.innerText || '';
-    const pm = text.match(/\$\s*([\d,]+)/);
-    if (!pm) continue;
-    let name = '';
-    const named = card.querySelector('[class*="prdName"],[class*="goodsName"],[class*="prdname"]');
-    if (named) name = named.innerText.trim();
-    if (!name) {
-      const lines = text.split('\n').map(s => s.trim())
-        .filter(s => s && !s.includes('$') && !/總銷量|評價|登記|折價券|贈品/.test(s));
-      name = lines.sort((x, y) => y.length - x.length)[0] || '';
-    }
-    const imgs = [...card.querySelectorAll('img')];
-    const src = i => i.getAttribute('src') || i.dataset.src || i.getAttribute('data-original') || '';
-    const img = imgs.find(i => /goodsimg/.test(src(i))) || imgs[0];
-    seen.add(code);
-    out.push({ code, name, price: pm[1], img: img ? src(img) : '' });
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-"""
-
-FINDPRICE_JS = r"""
-(limit) => {
-  const out = [], seen = new Set();
-  const goOf = h => (h.match(/\/go\/([^/?#]+)/) || [])[1];
-  let side = null;
-  for (const el of document.querySelectorAll('div,span,h2,h3')) {
-    if ((el.textContent || '').trim() === '熱門搜尋商品') {
-      side = el;
-      while (side && !side.querySelector('a[href*="/go/"]')) side = side.parentElement;
-      break;
-    }
-  }
-  for (const logo of document.querySelectorAll('img[alt*="Coupang"]')) {
-    let el = logo.parentElement, card = null;
-    for (let i = 0; i < 8 && el; i++) {
-      if (el.querySelector('a[href*="/go/"]') && /\$\s*[\d,]+/.test(el.innerText || '')) { card = el; break; }
-      el = el.parentElement;
-    }
-    if (!card || (side && side.contains(card))) continue;
-    const anchors = [...card.querySelectorAll('a[href*="/go/"]')];
-    const codes = new Set(anchors.map(a => goOf(a.href)));
-    if (codes.size !== 1) continue;
-    const code = [...codes][0];
-    if (!code || seen.has(code)) continue;
-    const text = card.innerText || '';
-    const priceLine = (text.match(/\$[^\n]*/) || [''])[0];
-    if (/[～~]/.test(priceLine) || /商品選項/.test(text) || (/分期/.test(text) && /每期/.test(text))) continue;
-    const pm = priceLine.match(/\$\s*([\d,]+)/);
-    if (!pm) continue;
-    const named = anchors.map(a => (a.textContent || '').trim()).sort((x, y) => y.length - x.length)[0] || '';
-    const pic = anchors.map(a => a.querySelector('img')).find(Boolean);
-    const src = pic ? (pic.getAttribute('src') || pic.dataset.src || pic.getAttribute('data-original') || '') : '';
-    seen.add(code);
-    out.push({ code, name: named, price: pm[1], img: src, url: anchors[0].href });
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-"""
+FEEBEE_ITEM = re.compile(
+    r'data-id="(momoshop|coupang):([^"]+)"\s+data-title="([^"]*)"\s+'
+    r'data-provider="(?:momoshop|coupang)"[^>]*data-price="([\d.]+)"[^>]*'
+    r'data-compare-found-url="([^"]*)"', re.S)
 
 
-def open_page(page, url, name):
-    resp = page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    page.wait_for_timeout(3000)
-    for _ in range(4):
-        page.mouse.wheel(0, 2500)
-        page.wait_for_timeout(700)
-    status = resp.status if resp else 0
-    title = page.title()
-    if status >= 400 or "Access Denied" in title:
-        save_debug(name, page.content())
-        raise RuntimeError(f"{url} 回應 {status} {title}")
-    return page
-
-
-def fetch_momo(page):
-    out = []
-    limit = CONFIG["per_keyword"]["momo"]
-    for i, (cat, kw) in enumerate(keywords()):
-        if len(out) >= CONFIG["max_items_per_platform"]:
+def fetch_feebee():
+    """一次抓飛比，同時取得 momo 與酷澎商品。回傳 (momo清單, 酷澎清單)。"""
+    import html as html_mod
+    from urllib.parse import parse_qs, urlparse
+    out = {"momo": [], "coupang": []}
+    seen_ids = set()
+    limits = {"momo": CONFIG["per_keyword"]["momo"],
+              "coupang": CONFIG["per_keyword"]["coupang"]}
+    provider_map = {"momoshop": "momo", "coupang": "coupang"}
+    s = requests.Session()
+    s.headers.update({"User-Agent": UA, "Referer": "https://feebee.com.tw/"})
+    for cat, kw in keywords():
+        if all(len(v) >= CONFIG["max_items_per_platform"] for v in out.values()):
             break
-        url = f"https://www.momoshop.com.tw/search/searchShop.jsp?keyword={quote(kw)}&searchType=1"
-        open_page(page, url, f"momo-{i}")
-        rows = page.evaluate(MOMO_JS, limit)
-        if not rows:
-            save_debug(f"momo-empty-{i}", page.content())
-        for r in rows:
-            price = to_int(r["price"])
-            if not price:
-                continue
-            img = r["img"] or ""
-            if img.startswith("//"):
-                img = "https:" + img
-            out.append({
-                "id": f"momo:{r['code']}", "p": "momo", "n": r["name"], "img": img,
-                "u": f"https://www.momoshop.com.tw/goods/GoodsDetail.jsp?i_code={r['code']}",
-                "c": cat, "price": price, "o": None,
-            })
-        log("momo", kw, len(rows))
-        pause()
-    return out
-
-
-def fetch_coupang_via_findprice(page):
-    out = []
-    limit = CONFIG["per_keyword"]["coupang"]
-    for i, (cat, kw) in enumerate(keywords()):
-        if len(out) >= CONFIG["max_items_per_platform"]:
-            break
-        url = f"https://www.findprice.com.tw/g/{quote(kw)}"
-        open_page(page, url, f"findprice-{i}")
-        rows = page.evaluate(FINDPRICE_JS, limit)
-        if not rows:
-            save_debug(f"findprice-empty-{i}", page.content())
-        for r in rows:
-            price = to_int(r["price"])
-            if not price:
-                continue
-            img = r["img"] or ""
-            if img.startswith("//"):
-                img = "https:" + img
-            out.append({
-                "id": f"coupang:{r['code']}", "p": "coupang", "n": r["name"], "img": img,
-                "u": r["url"].split("&k=")[0], "c": cat, "price": price, "o": None,
-            })
-        log("coupang(findprice)", kw, len(rows))
-        pause()
-    return out
-
-
-def run_browser_sources(status, results):
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
-        ctx = browser.new_context(user_agent=UA, locale="zh-TW", timezone_id="Asia/Taipei",
-                                  viewport={"width": 1366, "height": 900})
-        ctx.route("**/*", lambda route: route.abort()
-                  if route.request.resource_type in ("image", "font", "media") else route.continue_())
-        page = ctx.new_page()
-        for key, fn in (("momo", fetch_momo), ("coupang", fetch_coupang_via_findprice)):
+        r = None
+        for attempt in range(3):
             try:
-                items = fn(page)
-                results.extend(items)
-                status[key] = {"ok": bool(items), "count": len(items)}
-            except Exception as e:  # 單一平台失敗不影響其他平台
-                traceback.print_exc()
-                status[key] = {"ok": False, "count": 0, "error": str(e)[:200]}
-        browser.close()
+                r = s.get(f"https://feebee.com.tw/s/{quote(kw)}/", timeout=30)
+                r.raise_for_status()
+                break
+            except Exception as e:
+                log("feebee", kw, "失敗", attempt + 1, str(e)[:100])
+                r = None
+                time.sleep(5)
+        if r is None:
+            continue
+        counts = {"momo": 0, "coupang": 0}
+        for provider, code, title, price, compare_url in FEEBEE_ITEM.findall(r.text):
+            plat = provider_map[provider]
+            if counts[plat] >= limits[plat] or len(out[plat]) >= CONFIG["max_items_per_platform"]:
+                continue
+            price = to_int(price)
+            if not price or f"{plat}:{code}" in seen_ids:
+                continue
+            seen_ids.add(f"{plat}:{code}")
+            qs = parse_qs(urlparse(html_mod.unescape(compare_url)).query)
+            img = (qs.get("image") or [""])[0]
+            url = (qs.get("url") or [""])[0]
+            if not url:
+                url = (f"https://www.momoshop.com.tw/goods/GoodsDetail.jsp?i_code={code}"
+                       if plat == "momo" else "https://www.tw.coupang.com/")
+            out[plat].append({
+                "id": f"{plat}:{code}", "p": plat, "n": html_mod.unescape(title),
+                "img": img, "u": url, "c": cat, "price": price, "o": None,
+            })
+            counts[plat] += 1
+        log("feebee", kw, counts)
+        pause()
+    return out["momo"], out["coupang"]
 
 
 # ---------- 歷史檔：一行一件商品，git diff 比較小 ----------
@@ -287,13 +179,18 @@ def main():
         status["pchome"] = {"ok": False, "count": 0, "error": str(e)[:200]}
 
     try:
-        run_browser_sources(status, results)
+        momo_items, coupang_items = fetch_feebee()
+        results.extend(momo_items)
+        results.extend(coupang_items)
+        status["momo"] = {"ok": bool(momo_items), "count": len(momo_items)}
+        status["coupang"] = {"ok": bool(coupang_items), "count": len(coupang_items)}
     except Exception as e:
         traceback.print_exc()
         for k in ("momo", "coupang"):
             status.setdefault(k, {"ok": False, "count": 0, "error": str(e)[:200]})
 
-    status["coupang"]["source"] = "FindPrice"
+    status["momo"]["source"] = "飛比"
+    status["coupang"]["source"] = "飛比"
     log("status", json.dumps(status, ensure_ascii=False))
     if not any(s["ok"] for s in status.values()):
         log("三個平台都沒抓到資料，這次不更新檔案")
