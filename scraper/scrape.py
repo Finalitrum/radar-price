@@ -106,6 +106,7 @@ def fetch_feebee():
     from urllib.parse import parse_qs, urlparse
     out = {"momo": [], "coupang": []}
     seen_ids = set()
+    fails = 0
     limits = {"momo": CONFIG["per_keyword"]["momo"],
               "coupang": CONFIG["per_keyword"]["coupang"]}
     provider_map = {"momoshop": "momo", "coupang": "coupang"}
@@ -115,9 +116,9 @@ def fetch_feebee():
         if all(len(v) >= CONFIG["max_items_per_platform"] for v in out.values()):
             break
         r = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
-                r = s.get(f"https://feebee.com.tw/s/{quote(kw)}/", timeout=30)
+                r = s.get(f"https://feebee.com.tw/s/{quote(kw)}/", timeout=15)
                 r.raise_for_status()
                 break
             except Exception as e:
@@ -125,6 +126,10 @@ def fetch_feebee():
                 r = None
                 time.sleep(5)
         if r is None:
+            fails += 1
+            if fails >= 3 and not any(out.values()):
+                log("feebee 連續失敗，先放棄這次")
+                break
             continue
         counts = {"momo": 0, "coupang": 0}
         for provider, code, title, price, compare_url in FEEBEE_ITEM.findall(r.text):
