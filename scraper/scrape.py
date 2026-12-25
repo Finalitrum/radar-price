@@ -100,8 +100,12 @@ def fetch_pchome():
                 if len(out) >= CONFIG["max_items_per_platform"]:
                     break
                 try:
-                    resp = page.goto(f"https://24h.pchome.com.tw/search/{quote(kw)}",
-                                     wait_until="domcontentloaded", timeout=45000)
+                    url = f"https://24h.pchome.com.tw/search/{quote(kw)}"
+                    resp = page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                    if resp is not None and resp.status == 429:  # 被限流就等一下再試一次
+                        log("pchome", kw, "429，等 20 秒重試")
+                        page.wait_for_timeout(20000)
+                        resp = page.goto(url, wait_until="domcontentloaded", timeout=45000)
                     if resp is not None and resp.status >= 400:
                         raise RuntimeError(f"回應 {resp.status}")
                     page.wait_for_selector('a[href*="/prod/"]', timeout=20000)
