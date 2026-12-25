@@ -1,4 +1,4 @@
-"""每小時執行一次：抓 PChome、momo、酷澎(經飛比)價格，更新歷史，輸出網頁用的 latest.json。
+"""每小時執行一次：抓 PChome(搜尋頁)、momo、酷澎(經飛比)價格，更新歷史，輸出網頁用的 latest.json。
 
 抓不到的平台不會補假資料，網頁上會顯示暫無資料。
 """
@@ -55,38 +55,92 @@ def save_debug(name, html):
     (DEBUG_DIR / f"{name}.html").write_text(html, encoding="utf-8")
 
 
-# ---------- PChome：公開搜尋 API ----------
+# ---------- PChome：公開搜尋頁(用無頭瀏覽器讀) ----------
+# 舊的 search/v3.3 API 從 2026/12/14 起回 404，改讀 24h 的搜尋頁。
+# 每張商品卡是一個 /prod/編號 的連結，卡上第一個 $ 是現價、最後一個 $ 是原價。
+
+PCHOME_JS = r"""
+() => {
+  const out = [];
+  const seen = new Set();
+  for (const a of document.querySelectorAll('a[href*="/prod/"]')) {
+    const m = (a.getAttribute('href') || '').match(/\/prod\/([A-Z0-9]+-[A-Z0-9]+)/);
+    if (!m || seen.has(m[1])) continue;
+    const prices = (a.innerText || '').match(/\$\s?[\d,]+/g) || [];
+    if (!prices.length) continue;
+    seen.add(m[1]);
+    const img = a.querySelector('img');
+    const h = a.querySelector('h3');
+    out.push({
+      id: m[1],
+      name: (h && h.innerText.trim()) || (img && img.alt) || '',
+      prices,
+      img: img ? (img.currentSrc || img.src || img.dataset.src || '') : '',
+    });
+  }
+  return out;
+}
+"""
+
 
 def fetch_pchome():
+    from playwright.sync_api import sync_playwright
     out = []
     limit = CONFIG["per_keyword"]["pchome"]
-    s = requests.Session()
-    s.headers.update({"User-Agent": UA, "Referer": "https://24h.pchome.com.tw/"})
-    for cat, kw in keywords():
-        if len(out) >= CONFIG["max_items_per_platform"]:
-            break
-        r = s.get("https://ecshweb.pchome.com.tw/search/v3.3/all/results",
-                  params={"q": kw, "page": 1, "sort": "sale/dc"}, timeout=30)
-        r.raise_for_status()
-        prods = (r.json() or {}).get("prods") or []
-        n = 0
-        for p in prods:
-            pid, price = p.get("Id"), to_int(p.get("price"))
-            if not pid or not price:
-                continue
-            pic = p.get("picB") or p.get("picS") or ""
-            orig = to_int(p.get("originPrice"))
-            out.append({
-                "id": f"pchome:{pid}", "p": "pchome", "n": p.get("name") or "",
-                "img": ("https://cs-a.ecimg.tw" + pic) if pic.startswith("/") else pic,
-                "u": f"https://24h.pchome.com.tw/prod/{pid}",
-                "c": cat, "price": price, "o": orig if orig and orig > price else None,
-            })
-            n += 1
-            if n >= limit:
-                break
-        log("pchome", kw, n)
-        pause()
+    fails = 0
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        ctx = browser.new_context(user_agent=UA, locale="zh-TW", timezone_id="Asia/Taipei",
+                                  viewport={"width": 1366, "height": 900})
+        ctx.route("**/*", lambda route: route.abort()
+                  if route.request.resource_type in ("font", "media") else route.continue_())
+        page = ctx.new_page()
+        try:
+            for cat, kw in keywords():
+                if len(out) >= CONFIG["max_items_per_platform"]:
+                    break
+                try:
+                    resp = page.goto(f"https://24h.pchome.com.tw/search/{quote(kw)}",
+                                     wait_until="domcontentloaded", timeout=45000)
+                    if resp is not None and resp.status >= 400:
+                        raise RuntimeError(f"回應 {resp.status}")
+                    page.wait_for_selector('a[href*="/prod/"]', timeout=20000)
+                    for _ in range(3):
+                        page.mouse.wheel(0, 1500)
+                        page.wait_for_timeout(800)
+                    rows = page.evaluate(PCHOME_JS)
+                except Exception as e:
+                    fails += 1
+                    log("pchome", kw, "失敗", str(e)[:120])
+                    try:
+                        save_debug(f"pchome-{kw}", page.content())
+                    except Exception:
+                        pass
+                    if fails >= 3 and not out:
+                        raise RuntimeError(f"PChome 搜尋頁連續失敗：{str(e)[:150]}")
+                    continue
+                n = 0
+                for r in rows:
+                    nums = [to_int(x) for x in r["prices"]]
+                    nums = [x for x in nums if x]
+                    if not nums or not r["name"]:
+                        continue
+                    price, orig = nums[0], nums[-1]
+                    img = r["img"] or ""
+                    if img.startswith("data:"):
+                        img = ""
+                    out.append({
+                        "id": f"pchome:{r['id']}", "p": "pchome", "n": r["name"],
+                        "img": img, "u": f"https://24h.pchome.com.tw/prod/{r['id']}",
+                        "c": cat, "price": price, "o": orig if orig > price else None,
+                    })
+                    n += 1
+                    if n >= limit:
+                        break
+                log("pchome", kw, n)
+                pause()
+        finally:
+            browser.close()
     return out
 
 
